@@ -8,11 +8,12 @@ import { TmuxOutputLines } from "./tmuxOutputLines.js";
 type TmuxTtyViewProps = {
   output: string;
   sidebar?: TmuxCaptureDto["sidebar"];
+  layout?: TmuxCaptureDto["layout"];
   onScroll: (event: UIEvent<HTMLElement>) => void;
 };
 
 export const TmuxTtyView = forwardRef<HTMLElement, TmuxTtyViewProps>(function TmuxTtyView(
-  { output, sidebar, onScroll },
+  { output, sidebar, layout, onScroll },
   ref
 ) {
   const [mobilePane, setMobilePane] = useState<"terminal" | "details">("terminal");
@@ -80,6 +81,31 @@ export const TmuxTtyView = forwardRef<HTMLElement, TmuxTtyViewProps>(function Tm
     window.requestAnimationFrame(() => {
       (pane === "terminal" ? terminalTabRef.current : detailsTabRef.current)?.focus();
     });
+  }
+
+  if (layout) {
+    return (
+      <div className="tmux-output tmux-split-layout" aria-label="Tmux pane layout" style={{
+        gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`
+      }}>
+        {layout.panes.map((pane) => (
+          <pre
+            key={pane.id}
+            ref={pane.active ? assignTerminal : undefined}
+            aria-label={`${pane.active ? "Active pane" : "Pane"} ${pane.id}`}
+            className={`tmux-split-pane${pane.active ? " active" : ""}`}
+            onScroll={pane.active ? onScroll : undefined}
+            style={{
+              gridColumn: `${pane.left + 1} / span ${pane.width + Number(pane.left + pane.width < layout.cols)}`,
+              gridRow: `${pane.top + 1} / span ${pane.height + Number(pane.top + pane.height < layout.rows)}`
+            }}
+          >
+            <TmuxOutputLines output={pane.active ? terminalOutput : pane.output} />
+          </pre>
+        ))}
+      </div>
+    );
   }
 
   if (!sidebar) {

@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createRawTerminalSelectionHandler } from "../rawTerminalSelection.js";
+import { createRawTerminalSelectionHandler, decodeRawTerminalClipboardWrite } from "../rawTerminalSelection.js";
 
 describe("raw terminal selection", () => {
+  it("decodes tmux OSC 52 clipboard writes as UTF-8", () => {
+    const text = "复制这段文字\nsecond line";
+    const encoded = Buffer.from(text).toString("base64");
+    expect(decodeRawTerminalClipboardWrite(`c;${encoded}`)).toBe(text);
+    expect(decodeRawTerminalClipboardWrite(`;${encoded}`)).toBe(text);
+  });
+
+  it.each(["c;?", "p;dGV4dA==", "c;!", "c;/w=="])(
+    "ignores clipboard reads, other selections, and invalid payloads (%s)",
+    (payload) => expect(decodeRawTerminalClipboardWrite(payload)).toBeNull()
+  );
+
   it("copies changed selections and ignores empty or repeated values", async () => {
     let selection = "";
     const writeClipboard = vi.fn(async () => undefined);

@@ -77,6 +77,7 @@ describe("input behavior", () => {
     const attachment = formatUploadedFilesForPrompt([{
       name: "photo.png",
       reference: "~/.agent-tmux/attachments/2026-07-20/photo.png",
+      absoluteReference: "/home/test/.agent-tmux/attachments/2026-07-20/photo.png",
       size: 5,
       mimeType: "image/png"
     }]);
@@ -90,12 +91,14 @@ describe("input behavior", () => {
       {
         name: "first.png",
         reference: "~/.agent-tmux/attachments/2026-07-20/first.png",
+        absoluteReference: "/home/test/.agent-tmux/attachments/2026-07-20/first.png",
         size: 5,
         mimeType: "image/png"
       },
       {
         name: "second.png",
         reference: "~/.agent-tmux/attachments/2026-07-20/second.png",
+        absoluteReference: "/home/test/.agent-tmux/attachments/2026-07-20/second.png",
         size: 6,
         mimeType: "image/png"
       }

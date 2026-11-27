@@ -30,6 +30,7 @@ import {
   isOpenCodeFullTuiPane,
   matchOpenCodePaneSession,
   parseTmuxPaneMetadata,
+  parseTmuxSplitLayout,
   parseOpenCodeSessionStates,
   parseTmuxSessions,
   parseTmuxTools,
@@ -508,42 +509,60 @@ describe("tmux command builders", () => {
   });
 
   it("recognizes wide OpenCode alternate-screen panes", () => {
-    expect(parseTmuxPaneMetadata("opencode\t172\t48\t1\n")).toEqual({
-      currentCommand: "opencode",
-      width: 172,
-      height: 48,
-      alternateScreen: true
-    });
-    expect(isOpenCodeFullTuiPane({ currentCommand: "opencode", width: 172, height: 48, alternateScreen: true })).toBe(true);
-    expect(isOpenCodeFullTuiPane({ currentCommand: "/usr/local/bin/opencode.exe", width: 172, height: 48, alternateScreen: true })).toBe(true);
-    expect(isOpenCodeFullTuiPane({ currentCommand: "opencode", width: 120, height: 48, alternateScreen: true })).toBe(false);
-    expect(isOpenCodeFullTuiPane({ currentCommand: "zsh", width: 172, height: 48, alternateScreen: true })).toBe(false);
-    expect(() => parseTmuxPaneMetadata("opencode\twide\t48\t1")).toThrow("Invalid tmux pane metadata");
-    expect(parseTmuxPaneMetadata("opencode\t172\t48\t1\t458362\t/workspace/app\tOC | Active task\n")).toEqual({
+    const pane = parseTmuxPaneMetadata("opencode\t172\t48\t1\t2\n");
+    expect(pane).toEqual({
       currentCommand: "opencode",
       width: 172,
       height: 48,
       alternateScreen: true,
+      windowPaneCount: 2
+    });
+    expect(isOpenCodeFullTuiPane(pane)).toBe(true);
+    expect(isOpenCodeFullTuiPane({ ...pane, currentCommand: "/usr/local/bin/opencode.exe" })).toBe(true);
+    expect(isOpenCodeFullTuiPane({ ...pane, width: 120 })).toBe(false);
+    expect(isOpenCodeFullTuiPane({ ...pane, currentCommand: "zsh" })).toBe(false);
+    expect(() => parseTmuxPaneMetadata("opencode\twide\t48\t1\t2")).toThrow("Invalid tmux pane metadata");
+    expect(() => parseTmuxPaneMetadata("opencode\t172\t48\t1\t0")).toThrow("Invalid tmux pane metadata");
+    expect(parseTmuxPaneMetadata("opencode\t172\t48\t1\t2\t458362\t/workspace/app\tOC | Active task\n")).toEqual({
+      currentCommand: "opencode",
+      width: 172,
+      height: 48,
+      alternateScreen: true,
+      windowPaneCount: 2,
       panePid: 458362,
       currentPath: "/workspace/app",
       paneTitle: "OC | Active task"
     });
     expect(fitTmuxCaptureSizeForPane(
       { cols: 44, rows: 40 },
-      { currentCommand: "opencode", width: 44, height: 40, alternateScreen: true }
+      { ...pane, width: 44, height: 40 }
     )).toEqual({ cols: 126, rows: 40 });
     expect(fitTmuxCaptureSizeForPane(
       { cols: 135, rows: 40 },
-      { currentCommand: "opencode", width: 135, height: 40, alternateScreen: true }
+      { ...pane, width: 135, height: 40 }
     )).toEqual({ cols: 135, rows: 40 });
     expect(fitTmuxCaptureSizeForPane(
       { cols: 122, rows: 40 },
-      { currentCommand: "opencode", width: 122, height: 40, alternateScreen: true }
+      { ...pane, width: 122, height: 40 }
     )).toEqual({ cols: 126, rows: 40 });
     expect(fitTmuxCaptureSizeForPane(
       { cols: 44, rows: 40 },
-      { currentCommand: "opencode", width: 44, height: 40, alternateScreen: false }
+      { ...pane, width: 44, height: 40, alternateScreen: false }
     )).toEqual({ cols: 44, rows: 40 });
+  });
+
+  it("keeps the coordinates and active pane in an uneven tmux split and skips zoomed windows", () => {
+    const left = "%2\t0\t0\t40\t24\t1\t0";
+    const right = "%4\t41\t0\t79\t24\t0\t0";
+    expect(parseTmuxSplitLayout(`${left}\n${right}\n`)).toEqual({
+      cols: 120,
+      rows: 24,
+      panes: [
+        { id: "%2", left: 0, top: 0, width: 40, height: 24, active: true },
+        { id: "%4", left: 41, top: 0, width: 79, height: 24, active: false }
+      ]
+    });
+    expect(parseTmuxSplitLayout(`${left.slice(0, -1)}1\n${right}`)).toBeUndefined();
   });
 
   it("splits display columns without breaking wide glyphs", () => {

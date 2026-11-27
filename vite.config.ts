@@ -3,6 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
+  base: process.env.AGENT_TMUX_WEB_BASE_PATH ?? "/",
   root: ".",
   build: {
     outDir: "dist/client",

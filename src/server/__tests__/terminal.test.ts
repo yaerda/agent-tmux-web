@@ -18,12 +18,12 @@ describe("browser tmux terminal helpers", () => {
   it("builds util-linux script args for attaching to tmux inside a pty", () => {
     expect(buildScriptArgsForTmuxAttach("codex-ui")).toEqual([
       "-qfec",
-      "tmux attach-session -t codex-ui",
+      "tmux -T hyperlinks attach-session -t codex-ui",
       "/dev/null"
     ]);
     expect(buildScriptArgsForTmuxAttach("codex-ui", { ignoreSize: true })).toEqual([
       "-qfec",
-      "tmux attach-session -f ignore-size -t codex-ui",
+      "tmux -T hyperlinks attach-session -f ignore-size -t codex-ui",
       "/dev/null"
     ]);
   });
@@ -31,27 +31,32 @@ describe("browser tmux terminal helpers", () => {
   it("sets the script pty size before attaching a browser raw terminal", () => {
     expect(buildScriptArgsForTmuxAttach("codex-ui", {}, { cols: 132, rows: 36 })).toEqual([
       "-qfec",
-      "stty cols 132 rows 36; tmux attach-session -t codex-ui",
+      "stty cols 132 rows 36; tmux -T hyperlinks attach-session -t codex-ui",
       "/dev/null"
     ]);
   });
 
-  it("lets browser raw terminals drive tmux size even when another client is attached", () => {
+  it("only lets the first Raw client drive tmux size", () => {
     const policy = buildBrowserRawTerminalPolicy({ hasAttachedClients: true });
 
-    expect(policy.attachOptions).toEqual({});
-    expect(policy.resizeTmuxWindowOnAttach).toBe(true);
-    expect(policy.resizeTmuxWindow).toBe(true);
+    expect(policy.attachOptions).toEqual({ ignoreSize: true });
+    expect(policy.resizeTmuxWindowOnAttach).toBe(false);
+    expect(policy.resizeTmuxWindow).toBe(false);
     expect(buildScriptArgsForTmuxAttach("codex-ui", policy.attachOptions)).toEqual([
       "-qfec",
-      "tmux attach-session -t codex-ui",
+      "tmux -T hyperlinks attach-session -f ignore-size -t codex-ui",
       "/dev/null"
     ]);
+    expect(buildBrowserRawTerminalPolicy({ hasAttachedClients: false })).toEqual({
+      attachOptions: {},
+      resizeTmuxWindowOnAttach: true,
+      resizeTmuxWindow: true
+    });
   });
 
   it("shell-quotes tmux session names before embedding them in script commands", () => {
-    expect(buildTmuxAttachShellCommand("codex work's")).toBe("tmux attach-session -t 'codex work'\\''s'");
-    expect(buildTmuxAttachShellCommand("codex work's", { ignoreSize: true })).toBe("tmux attach-session -f ignore-size -t 'codex work'\\''s'");
+    expect(buildTmuxAttachShellCommand("codex work's")).toBe("tmux -T hyperlinks attach-session -t 'codex work'\\''s'");
+    expect(buildTmuxAttachShellCommand("codex work's", { ignoreSize: true })).toBe("tmux -T hyperlinks attach-session -f ignore-size -t 'codex work'\\''s'");
   });
 
   it("normalizes browser terminal dimensions to a safe tmux size", () => {

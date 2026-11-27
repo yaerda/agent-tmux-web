@@ -172,6 +172,7 @@ export async function saveUploadedFileForClient(
     return {
       name: saved.name,
       reference: `~/.agent-tmux/attachments/${date}/${saved.storedName}`,
+      absoluteReference: aliasPath,
       size: saved.size,
       mimeType: saved.mimeType
     };

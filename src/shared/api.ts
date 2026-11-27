@@ -47,6 +47,19 @@ export type TmuxCaptureDto = {
   outputAppend?: true;
   outputRevision?: string;
   outputUnchanged?: true;
+  layout?: {
+    cols: number;
+    rows: number;
+    panes: {
+      id: string;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      active: boolean;
+      output: string;
+    }[];
+  };
   sidebar?: {
     kind: "opencode";
     output: string;
@@ -74,6 +87,7 @@ export type TmuxToolDto = {
 export type UploadedFileDto = {
   name: string;
   reference: string;
+  absoluteReference: string;
   size: number;
   mimeType: string | null;
 };
