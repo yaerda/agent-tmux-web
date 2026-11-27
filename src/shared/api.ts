@@ -44,6 +44,19 @@ export type TmuxSessionStatusDto = {
 export type TmuxCaptureDto = {
   session: string;
   output: string;
+  layout?: {
+    cols: number;
+    rows: number;
+    panes: {
+      id: string;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      active: boolean;
+      output: string;
+    }[];
+  };
   sidebar?: {
     kind: "opencode";
     output: string;
@@ -71,6 +84,7 @@ export type TmuxToolDto = {
 export type UploadedFileDto = {
   name: string;
   reference: string;
+  absoluteReference: string;
   size: number;
   mimeType: string | null;
 };

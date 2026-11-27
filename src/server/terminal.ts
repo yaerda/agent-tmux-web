@@ -18,11 +18,11 @@ export type BrowserRawTerminalPolicy = {
   resizeTmuxWindow: boolean;
 };
 
-export function buildBrowserRawTerminalPolicy(_context: { hasAttachedClients: boolean }): BrowserRawTerminalPolicy {
+export function buildBrowserRawTerminalPolicy({ hasAttachedClients }: { hasAttachedClients: boolean }): BrowserRawTerminalPolicy {
   return {
-    attachOptions: {},
-    resizeTmuxWindowOnAttach: true,
-    resizeTmuxWindow: true
+    attachOptions: hasAttachedClients ? { ignoreSize: true } : {},
+    resizeTmuxWindowOnAttach: !hasAttachedClients,
+    resizeTmuxWindow: !hasAttachedClients
   };
 }
 
@@ -31,7 +31,7 @@ export function buildScriptArgsForTmuxAttach(session: string, options: TmuxAttac
 }
 
 export function buildTmuxAttachShellCommand(session: string, options: TmuxAttachOptions = {}, size?: TerminalSize): string {
-  const attachCommand = `tmux attach-session${options.ignoreSize ? " -f ignore-size" : ""} -t ${shellQuote(session)}`;
+  const attachCommand = `tmux -T hyperlinks attach-session${options.ignoreSize ? " -f ignore-size" : ""} -t ${shellQuote(session)}`;
   if (!size) {
     return attachCommand;
   }

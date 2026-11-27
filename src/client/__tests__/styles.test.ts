@@ -183,8 +183,8 @@ describe("responsive mobile CSS", () => {
     const app = readFileSync(join(process.cwd(), "src/client/App.tsx"), "utf8");
 
     expect(app).toContain("let rawTerminalEffectActive = true;");
-    expect(app).toMatch(/onCopied: \(\) => \{\s+if \(rawTerminalEffectActive\) \{\s+setTerminalStatus\("Copied selection"\)/);
-    expect(app).toMatch(/onError: \(message\) => \{\s+if \(rawTerminalEffectActive\) \{\s+setTerminalStatus\(message\)/);
+    expect(app).toMatch(/const onClipboardCopied = \(\) => \{\s+if \(rawTerminalEffectActive\) \{\s+setTerminalStatus\("Copied selection"\)/);
+    expect(app).toMatch(/const onClipboardError = \(message: string\) => \{\s+if \(rawTerminalEffectActive\) \{\s+setTerminalStatus\(message\)/);
     expect(app).toContain("rawTerminalEffectActive = false;");
   });
 
@@ -231,8 +231,8 @@ describe("responsive mobile CSS", () => {
     expect(css).toContain(".tmux-app-toolbar");
     expect(css).toContain("grid-template-columns: 260px minmax(0, 1fr)");
     expect(css).toContain("border-radius: 2px");
-    expect(desktopBlock.text).toContain(".tmux-compact-bar .tmux-session-menu-button");
-    expect(desktopBlock.text).toContain("display: none");
+    expect(extractBalancedCssBlock(desktopBlock.text, ".tmux-control-rail {").text).toContain("display: none");
+    expect(extractBalancedCssBlock(desktopBlock.text, ".tmux-control-rail.open {").text).toContain("display: flex");
     expect(mobileBlock).toContain(".tmux-app-toolbar");
     expect(mobileBlock).toContain("grid-template-columns: minmax(0, auto) 36px 36px minmax(0, 1fr) 36px");
     expect(mobileBlock).toContain(".tmux-menu.open");

@@ -64,7 +64,7 @@ import {
 } from "./rawTerminalMode.js";
 import { installRawTerminalGestureGuard } from "./rawTerminalGestureGuard.js";
 import { installRawTerminalInputGuard } from "./rawTerminalInputGuard.js";
-import { createRawTerminalSelectionHandler } from "./rawTerminalSelection.js";
+import { createRawTerminalSelectionHandler, decodeRawTerminalClipboardWrite } from "./rawTerminalSelection.js";
 import { shouldAutoCaptureTmux, TMUX_CAPTURE_POLL_INTERVAL_MS, TMUX_SEND_FOLLOW_DELAYS_MS } from "./tmuxFollow.js";
 import {
   isCurrentTmuxCaptureOwner,
@@ -132,7 +132,7 @@ type TmuxCaptureOptions = {
   source: TmuxCaptureSource;
 };
 
-type CachedTmuxCapture = Pick<TmuxCaptureDto, "output" | "sidebar">;
+type CachedTmuxCapture = Pick<TmuxCaptureDto, "output" | "sidebar" | "layout">;
 
 const TMUX_VIEW_MODE_LABELS: Record<TmuxViewMode, string> = {
   tty: "TTY",
@@ -289,6 +289,7 @@ export function App() {
   const [selectedTmux, setSelectedTmux] = useState(demoMode ? "agent-demo" : "");
   const [tmuxOutput, setTmuxOutput] = useState(demoMode ? DEMO_TMUX_OUTPUT : "");
   const [tmuxSidebar, setTmuxSidebar] = useState<TmuxCaptureDto["sidebar"]>(demoMode ? DEMO_TMUX_SIDEBAR : undefined);
+  const [tmuxLayout, setTmuxLayout] = useState<TmuxCaptureDto["layout"]>();
   const [tmuxInput, setTmuxInput] = useState(demoMode ? "Check the mobile layout and summarize risks" : "");
   const [threadId, setThreadId] = useState("");
   const [activeTurnId, setActiveTurnId] = useState("");
@@ -314,6 +315,8 @@ export function App() {
   const [terminalActive, setTerminalActiveState] = useState(() => readInitialDefaultTmuxViewMode() === "raw");
   const [rawTerminalConnectionId, setRawTerminalConnectionId] = useState(0);
   const [tmuxMenuOpen, setTmuxMenuOpen] = useState(false);
+  const tmuxMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const tmuxMenuRef = useRef<HTMLDivElement>(null);
   const [tmuxNotificationsEnabled, setTmuxNotificationsEnabled] = useState(readTmuxNotificationPreference);
   const [colorTheme, setColorTheme] = useState(readInitialColorTheme);
   const [defaultTmuxViewMode, setDefaultTmuxViewMode] = useState(readInitialDefaultTmuxViewMode);
@@ -522,8 +525,8 @@ export function App() {
       if (!applied) {
         return false;
       }
-      tmuxCaptureCacheRef.current[session] = { output: result.output, sidebar: result.sidebar };
-      setCapturedTmuxOutput(result.output, result.sidebar);
+      tmuxCaptureCacheRef.current[session] = result;
+      setCapturedTmuxOutput(result.output, result.sidebar, result.layout);
       return true;
     } finally {
       if (automatic) {
@@ -548,7 +551,7 @@ export function App() {
         clientWidth: String(resolveTmuxCaptureClientWidth())
       });
       const result = await api<TmuxCaptureDto>(`/api/tmux/capture?${params.toString()}`);
-      tmuxCaptureCacheRef.current[session] = { output: result.output, sidebar: result.sidebar };
+      tmuxCaptureCacheRef.current[session] = result;
     } finally {
       tmuxCapturePrefetchRef.current.delete(session);
     }
@@ -660,6 +663,30 @@ export function App() {
   }, [tmuxNotificationsEnabled]);
 
   useEffect(() => {
+    if (!tmuxMenuOpen) {
+      return;
+    }
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !tmuxMenuRef.current?.contains(event.target)
+        && !tmuxMenuButtonRef.current?.contains(event.target)) {
+        setTmuxMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setTmuxMenuOpen(false);
+        tmuxMenuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [tmuxMenuOpen]);
+
+  useEffect(() => {
     const handleOpenSession = (event: Event) => {
       const session = normalizeRequestedTmuxSession((event as CustomEvent<{ session?: unknown }>).detail?.session);
       if (session) {
@@ -723,7 +750,7 @@ export function App() {
     }
     tmuxScrollSnapshotRef.current = null;
     updateTmuxBottomState(node);
-  }, [terminalActive, tmuxOutput, tmuxSidebar]);
+  }, [terminalActive, tmuxOutput, tmuxSidebar, tmuxLayout]);
 
   useLayoutEffect(() => {
     resizeTmuxInput(tmuxInputRef.current);
@@ -770,7 +797,7 @@ export function App() {
     }
     const token = new URLSearchParams(window.location.search).get("token");
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${protocol}://${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ""}`);
+    const socket = new WebSocket(`${protocol}://${window.location.host}${appUrl(`/ws${token ? `?token=${encodeURIComponent(token)}` : ""}`)}`);
     socket.onmessage = (event) => {
       const payload = JSON.parse(event.data) as WsPayload;
       if (payload.type === "tmux-watch-done" && isTmuxWatchEvent(payload.event)) {
@@ -811,25 +838,53 @@ export function App() {
     let rawTerminalEffectActive = true;
     node.textContent = "";
 
+    const activateRawLink = (_event: MouseEvent, uri: string) => {
+      if (!openRawTerminalLink(uri)) {
+        setTerminalStatus("Unable to open link");
+      }
+    };
     const terminal = new XtermTerminal({
       allowProposedApi: false,
       convertEol: true,
       cursorBlink: true,
       fontFamily: "\"SFMono-Regular\", Consolas, \"Liberation Mono\", monospace",
       fontSize: 12,
+      linkHandler: { activate: activateRawLink },
       scrollback: 6000,
       theme: terminalThemeForColorTheme(colorTheme),
       vtExtensions: { kittyKeyboard: true }
     });
     const fitAddon = new FitAddon();
-    const webLinksAddon = new WebLinksAddon((_event, uri) => {
-      if (!openRawTerminalLink(uri)) {
-        setTerminalStatus("Unable to open link");
-      }
-    });
+    const webLinksAddon = new WebLinksAddon(activateRawLink);
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(webLinksAddon);
+    const onClipboardCopied = () => {
+      if (rawTerminalEffectActive) {
+        setTerminalStatus("Copied selection");
+      }
+    };
+    const onClipboardError = (message: string) => {
+      if (rawTerminalEffectActive) {
+        setTerminalStatus(message);
+      }
+    };
+    const copyRawText = (text: string) => {
+      void writeClipboardText(text).then(onClipboardCopied, () => onClipboardError("Clipboard copy failed"));
+    };
+    const clipboardDisposable = terminal.parser.registerOscHandler(52, (payload) => {
+      const text = decodeRawTerminalClipboardWrite(payload);
+      if (text !== null) {
+        copyRawText(text);
+      }
+      return true;
+    });
     terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown" && event.key.toLowerCase() === "c"
+        && !event.altKey && (event.ctrlKey || event.metaKey) && terminal.hasSelection()) {
+        event.preventDefault();
+        copyRawText(terminal.getSelection());
+        return false;
+      }
       if (!shouldProcessRawTerminalKeyEvent(event)) {
         return false;
       }
@@ -900,16 +955,8 @@ export function App() {
     const selectionDisposable = terminal.onSelectionChange(createRawTerminalSelectionHandler({
       readSelection: () => terminal.getSelection(),
       writeClipboard: writeClipboardText,
-      onCopied: () => {
-        if (rawTerminalEffectActive) {
-          setTerminalStatus("Copied selection");
-        }
-      },
-      onError: (message) => {
-        if (rawTerminalEffectActive) {
-          setTerminalStatus(message);
-        }
-      }
+      onCopied: onClipboardCopied,
+      onError: onClipboardError
     }));
 
     const fitTerminal = () => {
@@ -969,7 +1016,7 @@ export function App() {
       }
 
       const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-      socket = new WebSocket(`${protocol}://${window.location.host}/tmux-ws?${params}`);
+      socket = new WebSocket(`${protocol}://${window.location.host}${appUrl(`/tmux-ws?${params}`)}`);
       const terminalSocket = socket;
       setTerminalStatus(`connecting to ${session}`);
 
@@ -1028,6 +1075,7 @@ export function App() {
       terminalScreen?.removeEventListener("-xterm-gesturetap", focusTerminalFromTap);
       inputDisposable.dispose();
       selectionDisposable.dispose();
+      clipboardDisposable.dispose();
       if (socket && terminalSocketRef.current === socket) {
         terminalSocketRef.current = null;
         terminalSessionRef.current = "";
@@ -1172,7 +1220,10 @@ export function App() {
       method: "POST",
       body: JSON.stringify({ session: selectedTmux })
     });
-    setCapturedTmuxOutput(result.output);
+    if (selectedTmuxRef.current !== selectedTmux) {
+      return;
+    }
+    setCapturedTmuxOutput(result.output, undefined, tmuxLayout);
     setTerminalStatus(`stop sent to ${selectedTmux}`);
     scheduleTmuxFollow(selectedTmux);
   }
@@ -1182,6 +1233,7 @@ export function App() {
       return selectedFiles.map((file) => ({
         name: file.name || "upload",
         reference: `~/.agent-tmux/attachments/demo/${file.name || "upload"}`,
+        absoluteReference: `/demo/attachments/${file.name || "upload"}`,
         size: file.size,
         mimeType: file.type || null
       }));
@@ -1242,8 +1294,13 @@ export function App() {
       if (rawTerminalRef.current !== terminal || selectedTmuxRef.current !== session) {
         return;
       }
-      terminal.paste(buildPastedPromptText(pastedText, formatUploadedFilesForPrompt(uploads)));
-      setTerminalStatus(`uploaded ${uploads.length} pasted image${uploads.length === 1 ? "" : "s"}; inserted safe attachment reference${uploads.length === 1 ? "" : "s"}`);
+      for (const upload of uploads) {
+        terminal.paste(upload.absoluteReference);
+      }
+      if (pastedText) {
+        terminal.paste(pastedText);
+      }
+      setTerminalStatus(`Pasted ${uploads.length} image path${uploads.length === 1 ? "" : "s"} into the terminal`);
     } finally {
       setUploadingTmuxFiles(false);
     }
@@ -1492,7 +1549,7 @@ export function App() {
   }
 
   async function copyServerUrl() {
-    const url = baseUrl || window.location.origin;
+    const url = baseUrl || `${window.location.origin}${appUrl("/")}`;
     await writeClipboardText(url);
     closeTmuxSettingsMenu();
     setTerminalStatus("Copied server URL");
@@ -1700,7 +1757,7 @@ export function App() {
       return;
     }
     queueTmuxOutputBottomScroll();
-    setCapturedTmuxOutput(result.output);
+    setCapturedTmuxOutput(result.output, undefined, tmuxLayout);
     const mode = preferredTmuxViewMode(targetSession);
     if (mode !== "raw") {
       applyCachedTmuxSidebar(targetSession);
@@ -2029,10 +2086,11 @@ export function App() {
     }
   }
 
-  function setCapturedTmuxOutput(output: string, sidebar?: TmuxCaptureDto["sidebar"]) {
+  function setCapturedTmuxOutput(output: string, sidebar?: TmuxCaptureDto["sidebar"], layout?: TmuxCaptureDto["layout"]) {
     rememberTmuxScrollPosition();
     setTmuxOutput(output);
-    setTmuxSidebar(sidebar);
+    setTmuxSidebar((current) => current?.output === sidebar?.output ? current : sidebar);
+    setTmuxLayout((current) => JSON.stringify(current) === JSON.stringify(layout) ? current : layout);
   }
 
   function applyCachedTmuxCapture(session: string): boolean {
@@ -2040,7 +2098,7 @@ export function App() {
     if (!cached) {
       return false;
     }
-    setCapturedTmuxOutput(cached.output, cached.sidebar);
+    setCapturedTmuxOutput(cached.output, cached.sidebar, cached.layout);
     return true;
   }
 
@@ -2107,7 +2165,7 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark"><img alt="" src="/agent-tmux-logo.png" /></div>
+          <div className="brand-mark"><img alt="" src={appUrl("/agent-tmux-logo.png")} /></div>
           <div>
             <h1>Agent Tmux</h1>
             <span>{status?.codex.initialized ? "codex connected" : "tmux ready"}</span>
@@ -2258,10 +2316,19 @@ export function App() {
         <div className="tmux-app-toolbar">
           <div className="tmux-compact-bar">
             <div className="tmux-title">
-              <img alt="" src="/agent-tmux-logo.png" />
+              <img alt="" src={appUrl("/agent-tmux-logo.png")} />
               Agent Tmux
             </div>
-            <button className="tmux-session-menu-button" type="button" onClick={() => setTmuxMenuOpen((current) => !current)}>
+            <button
+              aria-controls="tmux-session-menu"
+              aria-expanded={tmuxMenuOpen}
+              aria-label={tmuxMenuOpen ? "Hide session sidebar" : "Show session sidebar"}
+              className="tmux-session-menu-button"
+              ref={tmuxMenuButtonRef}
+              title={tmuxMenuOpen ? "Hide session sidebar" : "Show session sidebar"}
+              type="button"
+              onClick={() => setTmuxMenuOpen((current) => !current)}
+            >
               <span>{selectedTmux || "no session"}</span>
               <Menu size={15} />
             </button>
@@ -2271,7 +2338,7 @@ export function App() {
               aria-label={`Switch to ${terminalActive ? "TTY" : "Raw"} view`}
               className="tmux-view-toggle"
               disabled={!selectedTmux}
-              title={`Switch to ${terminalActive ? "TTY" : "Raw"} view`}
+              title={terminalActive ? "Switch to selectable TTY view" : "Switch to interactive Raw view"}
               type="button"
               onClick={() => selectTmuxViewMode(terminalActive ? "tty" : "raw")}
             >
@@ -2362,8 +2429,8 @@ export function App() {
             </button>
           </div>
         </div>
-        <div className="tmux-control-rail">
-          <div className={tmuxMenuOpen ? "tmux-menu open" : "tmux-menu"}>
+        <div className={tmuxMenuOpen ? "tmux-control-rail open" : "tmux-control-rail"} ref={tmuxMenuRef}>
+          <div className={tmuxMenuOpen ? "tmux-menu open" : "tmux-menu"} id="tmux-session-menu">
             <div className="tmux-rail-section-title">Sessions</div>
             <div className="tmux-sessions">
               {orderedTmuxSessions.map((session) => {
@@ -2532,6 +2599,7 @@ export function App() {
                 onScroll={handleTmuxOutputScroll}
                 output={tmuxOutput}
                 sidebar={tmuxSidebar}
+                layout={tmuxLayout}
               />
             )}
             {showTmuxJumpToLatest && (
@@ -2562,7 +2630,7 @@ export function App() {
               <button
                 aria-label="Attach files"
                 disabled={uploadingTmuxFiles}
-                title="Upload files and insert safe attachment references"
+                title="Insert file references. For native Copilot image attachments, paste in Raw."
                 type="button"
                 onClick={() => tmuxFileInputRef.current?.click()}
               >
@@ -2613,6 +2681,10 @@ function TimelineCard({ entry }: { entry: TimelineEntry }) {
   );
 }
 
+function appUrl(path: string): string {
+  return `${import.meta.env.BASE_URL}${path.slice(1)}`;
+}
+
 async function api<T = unknown>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("content-type")) {
@@ -2623,7 +2695,7 @@ async function api<T = unknown>(url: string, init?: RequestInit): Promise<T> {
     headers.set("x-agent-tmux-web-token", token);
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(appUrl(url), {
     ...init,
     headers
   });
@@ -2644,7 +2716,7 @@ async function uploadFileToServer(file: File): Promise<UploadedFileDto> {
     headers.set("x-agent-tmux-web-token", token);
   }
 
-  const response = await fetch(`/api/uploads?${query}`, {
+  const response = await fetch(appUrl(`/api/uploads?${query}`), {
     method: "POST",
     headers,
     body: file

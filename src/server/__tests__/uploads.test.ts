@@ -199,6 +199,7 @@ describe("upload helpers", () => {
     expect(file).toEqual({
       name: "photo.png",
       reference: "~/.agent-tmux/attachments/2026-07-20/20260720T023849Z-abc12345-photo.png",
+      absoluteReference: path.join(aliasRoot, "2026-07-20", "20260720T023849Z-abc12345-photo.png"),
       size: 5,
       mimeType: "image/png"
     });

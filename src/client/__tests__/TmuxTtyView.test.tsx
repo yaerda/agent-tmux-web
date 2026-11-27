@@ -29,6 +29,23 @@ describe("TmuxTtyView", () => {
     expect(html).not.toContain("tmux-opencode-layout");
   });
 
+  it("renders selectable content in both positions of a left/right split", () => {
+    const html = renderToStaticMarkup(
+      <TmuxTtyView onScroll={vi.fn()} output="active history" layout={{
+        cols: 120,
+        rows: 24,
+        panes: [
+          { id: "%2", left: 0, top: 0, width: 40, height: 24, active: true, output: "active history" },
+          { id: "%4", left: 41, top: 0, width: 79, height: 24, active: false, output: "right shell" }
+        ]
+      }} />
+    );
+    expect(html).toContain('aria-label="Active pane %2"');
+    expect(html).toContain("active history");
+    expect(html).toContain("grid-column:42 / span 79");
+    expect(html).toContain("right shell");
+  });
+
   it("clears whichever mobile pane owns the forwarded scroll ref", () => {
     const source = readFileSync(join(process.cwd(), "src/client/TmuxTtyView.tsx"), "utf8");
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import stringWidth from "string-width";
 
-import { TMUX_CAPTURE_HISTORY_LINES, type TmuxSessionStatusDto, type TmuxToolDto } from "../shared/api.js";
+import { TMUX_CAPTURE_HISTORY_LINES, type TmuxCaptureDto, type TmuxSessionStatusDto, type TmuxToolDto } from "../shared/api.js";
 import { buildTmuxToolCommand, DEFAULT_TMUX_TOOLS } from "../shared/tmuxTools.js";
 import type { TerminalSize } from "./terminal.js";
 
@@ -37,10 +37,12 @@ export type TmuxPaneMetadata = {
   width: number;
   height: number;
   alternateScreen: boolean;
+  windowPaneCount: number;
 };
 
 export type TmuxPaneCapture = {
   output: string;
+  layout?: TmuxCaptureDto["layout"];
   sidebar?: {
     kind: "opencode";
     output: string;
@@ -475,16 +477,61 @@ async function readOpenCodeSessionIdForPane(session: TmuxSession): Promise<strin
 }
 
 export async function captureTmuxPaneView(session: string, lines = TMUX_CAPTURE_HISTORY_LINES): Promise<TmuxPaneCapture> {
-  const [output, metadata] = await Promise.all([
-    captureTmuxPane(session, lines),
-    inspectTmuxPane(session).catch(() => null)
-  ]);
+  try {
+    return await captureTmuxWindowView(session, lines);
+  } catch (error) {
+    if (!(error instanceof Error) || !("stderr" in error) || !/^can't find pane:/m.test(String(error.stderr))) {
+      throw error;
+    }
+    return captureTmuxWindowView(session, lines);
+  }
+}
 
+async function captureTmuxWindowView(session: string, lines: number): Promise<TmuxPaneCapture> {
+  const metadata = await inspectTmuxPane(session).catch(() => null);
+  if (metadata && metadata.windowPaneCount > 1) {
+    const { stdout } = await execFileAsync("tmux", [
+      "list-panes", "-t", session, "-F",
+      "#{pane_id}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}\t#{pane_active}\t#{window_zoomed_flag}"
+    ]);
+    const layout = parseTmuxSplitLayout(stdout);
+    if (layout) {
+      const panes = await Promise.all(layout.panes.map(async (pane) => ({
+        ...pane,
+        output: await (pane.active ? captureTmuxPane(pane.id, lines) : captureTmuxVisiblePane(pane.id))
+      })));
+      return { output: panes.find((pane) => pane.active)?.output ?? "", layout: { ...layout, panes } };
+    }
+  }
+
+  const output = await captureTmuxPane(session, lines);
   if (!metadata || !isOpenCodeFullTuiPane(metadata)) {
     return { output };
   }
-
   return splitOpenCodeTuiCapture(output, metadata.width, metadata.height) ?? { output };
+}
+
+export function parseTmuxSplitLayout(output: string) {
+  const panes = output.trim().split(/\r?\n/).map((line) => {
+    const [id, ...fields] = line.split("\t");
+    const [left, top, width, height, active, zoomed] = fields.map(Number);
+    if (!/^%\d+$/.test(id) || fields.length !== 6 || fields.some((field) => !/^\d+$/.test(field))
+      || width < 1 || height < 1 || ![0, 1].includes(active) || ![0, 1].includes(zoomed)) {
+      throw new Error("Invalid tmux split layout");
+    }
+    return { id, left, top, width, height, active: active === 1, zoomed: zoomed === 1 };
+  });
+  if (panes.length < 2 || panes.some((pane) => pane.zoomed)) {
+    return undefined;
+  }
+  if (panes.filter((pane) => pane.active).length !== 1) {
+    throw new Error("Invalid active pane in tmux split layout");
+  }
+  return {
+    cols: Math.max(...panes.map((pane) => pane.left + pane.width)),
+    rows: Math.max(...panes.map((pane) => pane.top + pane.height)),
+    panes: panes.map(({ zoomed: _zoomed, ...pane }) => pane)
+  };
 }
 
 export function normalizeTmuxCaptureLines(lines: number): number {
@@ -510,23 +557,26 @@ export async function inspectTmuxPane(session: string): Promise<TmuxPaneMetadata
     "-p",
     "-t",
     session,
-    "#{pane_current_command}\t#{pane_width}\t#{pane_height}\t#{alternate_on}"
+    "#{pane_current_command}\t#{pane_width}\t#{pane_height}\t#{alternate_on}\t#{window_panes}"
   ]);
   return parseTmuxPaneMetadata(stdout);
 }
 
 export function parseTmuxPaneMetadata(output: string): TmuxPaneMetadata {
-  const [currentCommand = "", widthValue = "", heightValue = "", alternateValue = ""] = output.trim().split("\t");
+  const [currentCommand = "", widthValue = "", heightValue = "", alternateValue = "", paneCountValue = ""] = output.trim().split("\t");
   const width = Number(widthValue);
   const height = Number(heightValue);
-  if (!currentCommand || !Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 || !/^[01]$/.test(alternateValue)) {
+  const windowPaneCount = Number(paneCountValue);
+  if (!currentCommand || !Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1
+    || !/^[01]$/.test(alternateValue) || !Number.isInteger(windowPaneCount) || windowPaneCount < 1) {
     throw new Error("Invalid tmux pane metadata");
   }
   return {
     currentCommand,
     width,
     height,
-    alternateScreen: alternateValue === "1"
+    alternateScreen: alternateValue === "1",
+    windowPaneCount
   };
 }
 

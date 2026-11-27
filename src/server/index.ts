@@ -58,6 +58,7 @@ const execFileAsync = promisify(execFile);
 
 const bindHost = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 6174);
+const socketPath = process.env.AGENT_TMUX_WEB_SOCKET;
 const codexAppServerPort = Number(process.env.CODEX_APP_SERVER_PORT ?? 43117);
 const codexAppServerAutostart = process.env.CODEX_APP_SERVER_AUTOSTART === "1";
 const authToken = process.env.AGENT_TMUX_WEB_AUTH_TOKEN ?? process.env.CODEX_WEB_AUTH_TOKEN ?? "";
@@ -69,6 +70,8 @@ const server = http.createServer(app);
 const bridge = new CodexBridge({ port: codexAppServerPort });
 const sockets = new Set<WebSocket>();
 const rawTerminalClients = new Map<string, Map<string, number>>();
+const rawTerminalChildren = new Set<ChildProcessWithoutNullStreams>();
+const rawSizeOwners = new Set<string>();
 const recentEvents: unknown[] = [];
 const watchPollers = new Map<string, {
   id: string;
@@ -245,15 +248,15 @@ app.get("/api/tmux/tools", asyncHandler(async (_req, res) => {
 app.get("/api/tmux/capture", asyncHandler(async (req, res) => {
   const session = requireString(req.query.session, "session");
   const lines = typeof req.query.lines === "string" ? Number(req.query.lines) : TMUX_CAPTURE_HISTORY_LINES;
-  const [preserveExistingClientSize, paneMetadata] = await Promise.all([
-    hasAttachedTmuxClients(session).catch(() => false),
+  const [hasAttachedClients, paneMetadata] = await Promise.all([
+    hasAttachedTmuxClients(session).catch(() => true),
     inspectTmuxPane(session).catch(() => null)
   ]);
-  const captureSize = fitTmuxCaptureSizeForPane(
-    buildTmuxCaptureSizeFromClientWidth(req.query.clientWidth),
-    paneMetadata
-  );
-  if (!preserveExistingClientSize) {
+  if (!hasAttachedClients && paneMetadata?.windowPaneCount === 1) {
+    const captureSize = fitTmuxCaptureSizeForPane(
+      buildTmuxCaptureSizeFromClientWidth(req.query.clientWidth),
+      paneMetadata
+    );
     await resizeTmuxWindowIfNeeded(session, captureSize).catch(() => {
       // Best-effort: capture remains useful even if tmux rejects a resize.
     });
@@ -479,16 +482,26 @@ tmuxWss.on("connection", async (socket, req) => {
 
   const size = normalizeTerminalSize(url.searchParams.get("cols"), url.searchParams.get("rows"));
   const initialWindowState = await readTmuxWindowState(session).catch(() => null);
-  const hasAttachedClients = await hasAttachedTmuxClients(session).catch(() => false);
-  const rawTerminalPolicy = buildBrowserRawTerminalPolicy({ hasAttachedClients });
+  const hasAttachedClients = await hasAttachedTmuxClients(session).catch(() => true);
+  if (socket.readyState !== socket.OPEN) {
+    return;
+  }
+  const rawTerminalPolicy = buildBrowserRawTerminalPolicy({
+    hasAttachedClients: hasAttachedClients || rawSizeOwners.has(session)
+  });
+  if (rawTerminalPolicy.resizeTmuxWindowOnAttach) {
+    rawSizeOwners.add(session);
+  }
   let restoredWindowState = false;
   const restoreWindowState = () => {
-    if (restoredWindowState) {
+    if (restoredWindowState || !rawTerminalPolicy.resizeTmuxWindowOnAttach) {
       return;
     }
     restoredWindowState = true;
     restoreTmuxWindowState(session, initialWindowState).catch(() => {
       // Best-effort cleanup; the tmux session should not remain manually sized.
+    }).finally(() => {
+      rawSizeOwners.delete(session);
     });
   };
 
@@ -496,6 +509,10 @@ tmuxWss.on("connection", async (socket, req) => {
     await resizeTmuxWindowIfNeeded(session, size).catch(() => {
       // Best-effort initial resize; the browser PTY is still sized before attach.
     });
+  }
+  if (socket.readyState !== socket.OPEN) {
+    restoreWindowState();
+    return;
   }
 
   const child = spawn("script", buildScriptArgsForTmuxAttach(session, rawTerminalPolicy.attachOptions, size), {
@@ -509,6 +526,8 @@ tmuxWss.on("connection", async (socket, req) => {
     },
     stdio: ["pipe", "pipe", "pipe"]
   });
+  rawTerminalChildren.add(child);
+  child.once("close", () => rawTerminalChildren.delete(child));
 
   sendTerminalMessage(socket, { type: "status", message: `live terminal for ${session}` });
 
@@ -548,6 +567,7 @@ tmuxWss.on("connection", async (socket, req) => {
       resizeTmuxWindowIfNeeded(session, nextSize).catch(() => {
         // Best-effort resize; the tmux attachment remains usable if this fails.
       });
+
     }
   });
 
@@ -555,6 +575,25 @@ tmuxWss.on("connection", async (socket, req) => {
     restoreWindowState();
     closeTerminalChild(child);
   });
+});
+
+process.once("SIGTERM", () => {
+  server.close();
+  for (const socket of [...wss.clients, ...tmuxWss.clients]) {
+    socket.terminate();
+  }
+  for (const child of rawTerminalChildren) {
+    child.kill("SIGTERM");
+  }
+  const exitWhenDetached = setInterval(() => {
+    if (rawTerminalChildren.size === 0 && rawSizeOwners.size === 0) {
+      process.exit(0);
+    }
+  }, 50);
+  setTimeout(() => {
+    clearInterval(exitWhenDetached);
+    process.exit(0);
+  }, 2000);
 });
 
 server.on("upgrade", (req, socket, head) => {
@@ -585,8 +624,8 @@ bridge.on("log", (line) => {
   }
 });
 
-server.listen(port, bindHost, async () => {
-  console.log(`agent-tmux-web listening on http://${bindHost}:${port}`);
+function onListening() {
+  console.log(`agent-tmux-web listening on ${socketPath ?? `http://${bindHost}:${port}`}`);
   startUploadCleanup();
   tmuxWatch.startAutoPoll();
   if (codexAppServerAutostart) {
@@ -594,7 +633,13 @@ server.listen(port, bindHost, async () => {
       console.error("Failed to start Codex bridge", error);
     });
   }
-});
+}
+
+if (socketPath) {
+  server.listen(socketPath, onListening);
+} else {
+  server.listen(port, bindHost, onListening);
+}
 
 function asyncHandler(handler: (req: Request, res: Response, next: NextFunction) => Promise<void>) {
   return (req: Request, res: Response, next: NextFunction) => {
